@@ -1,0 +1,121 @@
+/***************************************************************************************
+ * File Name        : lab9_stepper.s
+ * Course           : ECE 118L - Microcontroller Laboratory
+ * Lab              : Lab 9 - Driving DC Stepper Motors
+ * Description      : 
+ * This program controls a stepper motor via the L298N driver connected
+ * to the JP2 GPIO port. It fulfills the requirements of the entire lab:
+ * - Part 2/3: Configures D0-D3 as outputs to drive the L298N inputs.
+ * - Part 4: Rotates the motor clockwise (KEY0) or counter-clockwise
+ * (KEY1) by stepping through a sequence of coil energizations.
+ * - Extra Credit: A single press of KEY2 triggers a precise 90-degree
+ * clockwise rotation by executing a fixed number of steps.
+ *
+ * Board            : Terasic DE1-SoC Development Board
+ * Author           : Brian Trigueros
+ * Date             : 2025-09-05
+ * Version          : 1.0
+ ***************************************************************************************/
+
+.include "address_map_arm.s"
+
+.text
+.global _start
+
+_start:
+    /* Part 2 & 3 Requirement: Configure GPIO pins D0-D3 as outputs */
+    LDR  R0, =JP2_BASE
+    LDR  R1, =0x0000000F      // Set bits 0, 1, 2, 3 to 1 for output
+    STR  R1, [R0, #4]         // Write to the Data Direction Register (Base + 4)
+
+MAIN_LOOP:
+    LDR  R0, =KEY_BASE
+    LDR  R1, [R0]             // R1 = current state of KEYs
+
+    /* Extra Credit: Check for a single press (rising edge) of KEY2 */
+    LDR  R2, =PREVIOUS_KEYS
+    LDR  R3, [R2]             // R3 = previous key state
+    
+    TST  R1, #0b0100          // Is KEY2 currently pressed?
+    TSTEQ R3, #0b0100         // Was KEY2 previously NOT pressed?
+    LDREQ R4, =STEPS_TO_GO    // If both are true (rising edge)...
+    LDREQ R5, =50             // ...load 50 steps for a 90-degree turn
+    STREQ R5, [R4]            // Set the steps-to-go counter
+
+    STR  R1, [R2]             // Save current key state for next loop's edge detection
+
+    /* Check if there are steps remaining from the 90-degree turn command */
+    LDR  R4, =STEPS_TO_GO
+    LDR  R5, [R4]
+    CMP  R5, #0
+    BGT  MOVE_ONE_STEP_CW     // If steps > 0, perform a clockwise step
+
+    /* Part 4 Requirement: Check for continuous rotation commands */
+    TST  R1, #0b0010          // Is KEY1 (CCW) pressed?
+    BNE  MOVE_ONE_STEP_CCW
+    
+    TST  R1, #0b0001          // Is KEY0 (CW) pressed?
+    BNE  MOVE_ONE_STEP_CW
+    
+    B    MAIN_LOOP            // No buttons pressed, no steps to go, so loop
+
+MOVE_ONE_STEP_CW:
+    // Decrement the 90-degree step counter if it's active
+    LDR  R4, =STEPS_TO_GO
+    LDR  R5, [R4]
+    CMP  R5, #0
+    SUBGT R5, R5, #1
+    STRGT R5, [R4]
+
+    // Perform one clockwise step
+    LDR  R0, =STEP_INDEX; LDR  R1, [R0]
+    LDR  R2, =CW_TABLE
+    LDRB R3, [R2, R1]         // Get the step pattern from the CW table
+    LDR  R4, =JP2_BASE; STR R3, [R4] // Send pattern to motor driver
+    ADD  R1, R1, #1; AND R1, R1, #3; STR R1, [R0] // index = (index + 1) % 4
+    B    DELAY_AND_LOOP
+
+MOVE_ONE_STEP_CCW:
+    // Perform one counter-clockwise step
+    LDR  R0, =STEP_INDEX; LDR  R1, [R0]
+    LDR  R2, =CCW_TABLE
+    LDRB R3, [R2, R1]         // Get the step pattern from the CCW table
+    LDR  R4, =JP2_BASE; STR R3, [R4] // Send pattern to motor driver
+    ADD  R1, R1, #1; AND R1, R1, #3; STR R1, [R0] // index = (index + 1) % 4
+    B    DELAY_AND_LOOP
+
+DELAY_AND_LOOP:
+    // Delay for 0.05 seconds between steps
+    LDR  R0, =5000000         // Set parameter for a 50ms delay
+    BL   DELAY_SUB
+    B    MAIN_LOOP
+
+/****************************************************************
+ * Subroutine: DELAY_SUB
+ * Description: Creates a delay by looping.
+ * Parameters: R0 (Loop iterations)
+ ****************************************************************/
+.type DELAY_SUB, %function
+DELAY_SUB:
+    PUSH {LR}
+DELAY_LOOP:
+    SUBS R0, R0, #1
+    BNE  DELAY_LOOP
+    POP  {PC}
+
+.data
+// Part 4 Data: Lookup tables for full-step motor sequences
+CW_TABLE:
+    .byte 0x1, 0x4, 0x2, 0x8      // Sequence for Clockwise rotation
+CCW_TABLE:
+    .byte 0x8, 0x2, 0x4, 0x1      // Sequence for Counter-Clockwise rotation
+
+// State-holding variables
+STEP_INDEX:
+    .word 0                   // Current index (0-3) in the step sequence tables
+PREVIOUS_KEYS:
+    .word 0                   // Stores last state of pushbuttons for edge detection
+STEPS_TO_GO:
+    .word 0                   // Counter for the 90-degree turn (Extra Credit)
+
+.end
